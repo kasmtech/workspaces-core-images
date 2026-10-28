@@ -76,7 +76,7 @@ EOL
 
 
 COMMIT_ID="2472f2c1606244d311addc16dab436f5f56d5467"
-BRANCH="develop"
+BRANCH="1.19.0"
 COMMIT_ID_SHORT=$(echo "${COMMIT_ID}" | cut -c1-6)
 
 
