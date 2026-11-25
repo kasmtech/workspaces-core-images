@@ -10,6 +10,8 @@ elif [ "${DISTRO}" == "opensuse" ]; then
     zypper ar -cfp 90 'https://ftp.gwdg.de/pub/linux/misc/packman/suse/openSUSE_Leap_$releasever/' packman
     zypper -n --gpg-auto-import-keys dup --from packman --allow-vendor-change
     zypper install -ny xhost
+elif [[ "${DISTRO}" == fedora* ]]; then
+    dnf install -y xhost
 fi
 
 COMMIT_ID="003984d8bc46847b87acbe8a877d43b586b9b793"
