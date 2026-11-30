@@ -33,7 +33,7 @@ cd /tmp
 BUILD_ARCH=$(uname -m)
 UBUNTU_CODENAME=""
 LEGACY_BUILD_URL=""
-COMMIT_ID="faded1d95d659cd69d0821ac8adc3ebbd54de316"
+COMMIT_ID="dc480d204bfb717711b641d0c7ea1253d520137b"
 BRANCH="master" # just use 'release' for a release branch
 KASMVNC_VER="1.5.3"
 COMMIT_ID_SHORT=$(echo "${COMMIT_ID}" | cut -c1-6)
