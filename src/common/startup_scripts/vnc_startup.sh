@@ -35,6 +35,7 @@ export $(dbus-launch)
 # dict to store processes
 declare -A KASM_PROCS
 declare -A LIMITED_LOG_AT LIMITED_LOG_SKIPPED
+KASM_AUDIO_OUT_PID_FILE=/tmp/.kasm_audio_out.pid
 
 # switch passwords to local variables
 tmpval=$VNC_VIEW_ONLY_PW
@@ -328,6 +329,7 @@ function start_audio_out (){
 			echo -e "\n------------------ Started Audio Out  ----------------------------"
 			echo "Kasm Audio Out PID: ${KASM_PROCS['kasm_audio_out']}";
 		fi
+		echo "${KASM_PROCS['kasm_audio_out']}" > "$KASM_AUDIO_OUT_PID_FILE"
 	fi
 }
 
@@ -474,6 +476,43 @@ function custom_startup (){
 		"$custom_startup_script" &
 		KASM_PROCS['custom_startup']=$!
 		log "Executed custom startup script."
+	fi
+}
+
+function ensure_audio_out_on_monitor () {
+	# ffmpeg's stream has no saved device, so PulseAudio moves it to each new default source
+	# (virtual_mic once a microphone connects). A pactl move saves the device for the session.
+	local pid stream id index source sink
+	read -r pid 2>/dev/null < "$KASM_AUDIO_OUT_PID_FILE" || return 0
+	[[ -n $pid ]] || return 0
+	stream=$(HOME=/var/run/pulse pactl list source-outputs 2>/dev/null | awk -v pid="$pid" '
+		/^Source Output #/ {id = substr($3, 2)}
+		/^\tSource: / {index_ = $2}
+		$0 ~ "application.process.id = \"" pid "\"" {print id, index_; exit}') || return 0
+	read -r id index <<< "$stream"
+	[[ -n $id && -n $index ]] || return 0
+	source=$(HOME=/var/run/pulse pactl list sources short 2>/dev/null | awk -v i="$index" '$1 == i {print $2}') || return 0
+	[[ -n $source && $source != *.monitor ]] || return 0
+	sink=$(HOME=/var/run/pulse pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || return 0
+	[[ -n $sink ]] || return 0
+	if HOME=/var/run/pulse pactl move-source-output "$id" "${sink}.monitor" 2>/dev/null; then
+		log_limited audio_out_move "Audio out stream was recording ${source}, moved it to ${sink}.monitor"
+	fi
+}
+
+# Runs the check on PulseAudio events: polling it each loop pass would start several processes per pass.
+function start_audio_out_watch (){
+	if [[ ${KASM_SVC_AUDIO:-1} == 1 && ${KASM_SVC_AUDIO_INPUT:-1} == 1 ]]; then
+		(
+			until HOME=/var/run/pulse pactl info > /dev/null 2>&1; do sleep 1; done
+			ensure_audio_out_on_monitor
+			HOME=/var/run/pulse pactl subscribe 2>/dev/null | while read -r event; do
+				case $event in
+					*" on source-output "*|*" on source "*|*" on server"*) ensure_audio_out_on_monitor ;;
+				esac
+			done
+		) &
+		KASM_PROCS['kasm_audio_out_watch']=$!
 	fi
 }
 
@@ -636,6 +675,7 @@ start_window_manager
 start_audio_out_websocket
 start_audio_out
 start_audio_in
+start_audio_out_watch
 start_upload
 start_gamepad
 profile_size_check &
@@ -702,6 +742,11 @@ do
 					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
 					log_limited kasm_audio_out "Audio out stream exited with code ${exit_code}, restarting"
 					start_audio_out
+					;;
+				kasm_audio_out_watch)
+					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
+					log_limited kasm_audio_out_watch "Audio out watcher exited with code ${exit_code}, restarting"
+					start_audio_out_watch
 					;;
 				kasm_audio_in)
 					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
