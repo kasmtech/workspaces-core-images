@@ -52,6 +52,7 @@ export $(dbus-launch)
 
 # dict to store processes
 declare -A KASM_PROCS
+declare -A LIMITED_LOG_AT LIMITED_LOG_SKIPPED
 
 # switch passwords to local variables
 tmpval=$VNC_VIEW_ONLY_PW
@@ -317,6 +318,24 @@ function start_xfce_touch_fix (){
 	fi
 }
 
+# Logs the first event of a kind, then at most one every 5 minutes, so a crash loop
+# does not post to the API every pass; skipped events still reach the container log.
+function log_limited () {
+	local key=$1 message=$2 now
+	printf -v now '%(%s)T' -1
+	if (( now - ${LIMITED_LOG_AT[$key]:-0} >= 300 )); then
+		if (( ${LIMITED_LOG_SKIPPED[$key]:-0} > 0 )); then
+			message="${message} (${LIMITED_LOG_SKIPPED[$key]} more since the last report)"
+		fi
+		log "$message" "WARNING"
+		LIMITED_LOG_AT[$key]=$now
+		LIMITED_LOG_SKIPPED[$key]=0
+	else
+		LIMITED_LOG_SKIPPED[$key]=$(( ${LIMITED_LOG_SKIPPED[$key]:-0} + 1 ))
+		echo "$message"
+	fi
+}
+
 function start_audio_out_websocket (){
 	if [[ ${KASM_SVC_AUDIO:-1} == 1 ]]; then
 		log 'Starting audio websocket server'
@@ -343,11 +362,11 @@ function start_audio_out (){
 
 		if [[ $DEBUG == true ]]; then
 			echo 'Starting audio service in debug mode'
-			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio &
+			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -v verbose -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio &
 			KASM_PROCS['kasm_audio_out']=$!
 		else
 			echo 'Starting audio service'
-			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -v verbose -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio > /dev/null 2>&1 &
+			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -nostats -loglevel error -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio < /dev/null &
 			KASM_PROCS['kasm_audio_out']=$!
 			echo -e "\n------------------ Started Audio Out  ----------------------------"
 			echo "Kasm Audio Out PID: ${KASM_PROCS['kasm_audio_out']}";
@@ -808,13 +827,14 @@ do
 					start_audio_out_websocket
 					;;
 				kasm_audio_out)
-					echo "Restarting Audio Out Service"
+					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
+					log_limited kasm_audio_out "Audio out stream exited with code ${exit_code}, restarting"
 					start_audio_out
 					;;
-			 	kasm_audio_in)
-					echo "Audio In Service Failed"
-					# TODO: Needs work in python project to support auto restart
-					# start_audio_in
+				kasm_audio_in)
+					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
+					log_limited kasm_audio_in "Audio input server exited with code ${exit_code}, restarting"
+					start_audio_in
 					;;
 				upload_server)
 					echo "Restarting Upload Service"
