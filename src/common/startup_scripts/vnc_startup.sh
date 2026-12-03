@@ -308,12 +308,12 @@ function start_audio_out_websocket (){
 	fi
 }
 
-# A new stream opens on the device it is given, so naming the monitor keeps a restart off a microphone
-# that is the default source at that moment; later default changes are left to start_audio_out_watch.
+# Naming the monitor keeps a new stream off a microphone that is the default source. Without a sink name,
+# auto_null.monitor is used: if it is missing ffmpeg fails and is restarted, but never records a microphone.
 function audio_out_source (){
 	local sink
 	sink=$(HOME=/var/run/pulse pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || true
-	if [[ -n $sink ]]; then echo "${sink}.monitor"; else echo default; fi
+	echo "${sink:-auto_null}.monitor"
 }
 
 function start_audio_out (){
@@ -496,7 +496,8 @@ function ensure_audio_out_on_monitor () {
 	stream=$(HOME=/var/run/pulse pactl list source-outputs 2>/dev/null | awk -v pid="$pid" '
 		/^Source Output #/ {id = substr($3, 2)}
 		/^\tSource: / {index_ = $2}
-		$0 ~ "application.process.id = \"" pid "\"" {print id, index_; exit}') || return 0
+		!found && $0 ~ "application.process.id = \"" pid "\"" {found = id " " index_}
+		END {if (found) print found}') || return 0
 	read -r id index <<< "$stream"
 	[[ -n $id && -n $index ]] || return 0
 	source=$(HOME=/var/run/pulse pactl list sources short 2>/dev/null | awk -v i="$index" '$1 == i {print $2}') || return 0
