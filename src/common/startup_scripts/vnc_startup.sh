@@ -308,9 +308,17 @@ function start_audio_out_websocket (){
 	fi
 }
 
+# A new stream opens on the device it is given, so naming the monitor keeps a restart off a microphone
+# that is the default source at that moment; later default changes are left to start_audio_out_watch.
+function audio_out_source (){
+	local sink
+	sink=$(HOME=/var/run/pulse pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || true
+	if [[ -n $sink ]]; then echo "${sink}.monitor"; else echo default; fi
+}
+
 function start_audio_out (){
 	if [[ ${KASM_SVC_AUDIO:-1} == 1 ]]; then
-		log 'Starting audio server'
+		[[ ${1:-} == restart ]] || log 'Starting audio server'
 
         if [ "${START_PULSEAUDIO:-0}" == "1" ] ;
         then
@@ -320,11 +328,11 @@ function start_audio_out (){
 
 		if [[ $DEBUG == true ]]; then
 			echo 'Starting audio service in debug mode'
-			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -v verbose -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio &
+			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -v verbose -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i "$(audio_out_source)" -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio &
 			KASM_PROCS['kasm_audio_out']=$!
 		else
 			echo 'Starting audio service'
-			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -nostats -loglevel error -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio < /dev/null &
+			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -nostats -loglevel error -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i "$(audio_out_source)" -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio < /dev/null &
 			KASM_PROCS['kasm_audio_out']=$!
 			echo -e "\n------------------ Started Audio Out  ----------------------------"
 			echo "Kasm Audio Out PID: ${KASM_PROCS['kasm_audio_out']}";
@@ -335,7 +343,7 @@ function start_audio_out (){
 
 function start_audio_in (){
 	if [[ ${KASM_SVC_AUDIO_INPUT:-1} == 1 ]]; then
-		log 'Starting audio input server'
+		[[ ${1:-} == restart ]] || log 'Starting audio input server'
 		$STARTUPDIR/audio_input/kasm_audio_input_server --ssl --auth-token "kasm_user:$VNC_PW" --cert ${HOME}/.vnc/self.pem --certkey ${HOME}/.vnc/self.pem &
 
 		KASM_PROCS['kasm_audio_in']=$!
@@ -504,13 +512,16 @@ function ensure_audio_out_on_monitor () {
 function start_audio_out_watch (){
 	if [[ ${KASM_SVC_AUDIO:-1} == 1 && ${KASM_SVC_AUDIO_INPUT:-1} == 1 ]]; then
 		(
+			set -o pipefail
 			until HOME=/var/run/pulse pactl info > /dev/null 2>&1; do sleep 1; done
-			ensure_audio_out_on_monitor
-			HOME=/var/run/pulse pactl subscribe 2>/dev/null | while read -r event; do
-				case $event in
-					*" on source-output "*|*" on source "*|*" on server"*) ensure_audio_out_on_monitor ;;
-				esac
-			done
+			HOME=/var/run/pulse pactl subscribe 2>/dev/null | {
+				ensure_audio_out_on_monitor
+				while read -r event; do
+					case $event in
+						*" on source-output "*|*" on source "*|*" on server"*) ensure_audio_out_on_monitor ;;
+					esac
+				done
+			}
 		) &
 		KASM_PROCS['kasm_audio_out_watch']=$!
 	fi
@@ -741,7 +752,7 @@ do
 				kasm_audio_out)
 					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
 					log_limited kasm_audio_out "Audio out stream exited with code ${exit_code}, restarting"
-					start_audio_out
+					start_audio_out restart
 					;;
 				kasm_audio_out_watch)
 					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
@@ -751,7 +762,7 @@ do
 				kasm_audio_in)
 					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
 					log_limited kasm_audio_in "Audio input server exited with code ${exit_code}, restarting"
-					start_audio_in
+					start_audio_in restart
 					;;
 				upload_server)
 					echo "Restarting Upload Service"
