@@ -384,6 +384,17 @@ function start_audio_out (){
 	fi
 }
 
+# A killed wrapper can leave its children holding the port and the virtual_mic pipe, so a new server would fail to bind.
+function stop_audio_in_leftovers (){
+	local pattern='/kasm_audio_input_server --ssl' i
+	pkill -f "$pattern" 2>/dev/null || true
+	for i in {1..10}; do
+		pgrep -f "$pattern" > /dev/null || return 0
+		sleep 0.5
+	done
+	pkill -KILL -f "$pattern" 2>/dev/null || true
+}
+
 function start_audio_in (){
 	if [[ ${KASM_SVC_AUDIO_INPUT:-1} == 1 ]]; then
 		[[ ${1:-} == restart ]] || log 'Starting audio input server'
@@ -891,6 +902,7 @@ do
 				kasm_audio_in)
 					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
 					log_limited kasm_audio_in "Audio input server exited with code ${exit_code}, restarting"
+					stop_audio_in_leftovers
 					start_audio_in restart
 					;;
 				upload_server)
