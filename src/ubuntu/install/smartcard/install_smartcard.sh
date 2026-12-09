@@ -2,7 +2,7 @@
 ### every exit != 0 fails the script
 set -ex
 
-COMMIT_ID="1ac25f5f22ea0832a9a4b27936efb4bf3e76b234"
+COMMIT_ID="488ddcb284c3e06bae1acbbbd9362eaee879e42c"
 BRANCH="main"
 COMMIT_ID_SHORT=$(echo "${COMMIT_ID}" | cut -c1-6)
 ARCH=$(arch | sed 's/aarch64/arm64/g' | sed 's/x86_64/amd64/g')

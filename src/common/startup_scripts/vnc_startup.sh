@@ -226,7 +226,7 @@ function start_kasmvnc (){
 	fi
 
 	if [[ ${KASM_SVC_SMARTCARD:-1} == 1 ]]; then
-		VNCOPTIONS="$VNCOPTIONS -UnixRelay smartcard:/tmp/smartcard"
+		VNCOPTIONS="$VNCOPTIONS -UnixRelay smartcard:${SMARTCARD_RELAY_SOCKET}"
 	fi
 
 	if [[ ${KASM_SVC_FIDO2:-0} == 1 ]]; then
@@ -465,9 +465,9 @@ function start_smartcard (){
 		log 'Starting smartcard service'
 
 		if [[ $DEBUG == true ]]; then
-				$STARTUPDIR/smartcard/kasm_smartcard_bridge --debug &
+				$STARTUPDIR/smartcard/kasm_smartcard_bridge --relay-socket "${SMARTCARD_RELAY_SOCKET}" --debug &
 		else
-				$STARTUPDIR/smartcard/kasm_smartcard_bridge &
+				$STARTUPDIR/smartcard/kasm_smartcard_bridge --relay-socket "${SMARTCARD_RELAY_SOCKET}" &
 		fi
 
 		KASM_PROCS['kasm_smartcard']=$!
@@ -726,6 +726,13 @@ echo -e "${VNC_PW}\n${VNC_PW}\n" | kasmvncpasswd -u kasm_user -wo
 echo -e "${VNC_PW}\n${VNC_PW}\n" | kasmvncpasswd -u kasm_viewer -r
 chmod 600 $PASSWD_PATH
 
+
+# smartcard relay socket: a 0700 directory with an unpredictable name, so other
+# local users can't bind the path before KasmVNC does or connect to it
+if [[ ${KASM_SVC_SMARTCARD:-1} == 1 ]]; then
+    SMARTCARD_RUN_DIR=$(mktemp -d /tmp/kasm-smartcard.XXXXXXXX)
+    SMARTCARD_RELAY_SOCKET="${SMARTCARD_RUN_DIR}/relay.sock"
+fi
 
 # start processes
 wait_on_printer
