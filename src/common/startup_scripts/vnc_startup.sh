@@ -342,8 +342,9 @@ function start_audio_out (){
 }
 
 # A killed wrapper can leave its children holding the port and the virtual_mic pipe, so a new server would fail to bind.
+# openSUSE runs the server as kasm_audio_input_server.bin behind a wrapper of the original name.
 function stop_audio_in_leftovers (){
-	local pattern='/kasm_audio_input_server --ssl' i
+	local pattern='/kasm_audio_input_server(\.bin)? --ssl' i
 	pkill -f "$pattern" 2>/dev/null || true
 	for i in {1..10}; do
 		pgrep -f "$pattern" > /dev/null || return 0
