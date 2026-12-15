@@ -355,7 +355,7 @@ function start_audio_out_websocket (){
 # auto_null.monitor is used: if it is missing ffmpeg fails and is restarted, but never records a microphone.
 function audio_out_source (){
 	local sink
-	sink=$(HOME=/var/run/pulse pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || true
+	sink=$(HOME=/var/run/pulse LC_ALL=C pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || true
 	echo "${sink:-auto_null}.monitor"
 }
 
@@ -380,7 +380,7 @@ function start_audio_out (){
 			echo -e "\n------------------ Started Audio Out  ----------------------------"
 			echo "Kasm Audio Out PID: ${KASM_PROCS['kasm_audio_out']}";
 		fi
-		echo "${KASM_PROCS['kasm_audio_out']}" > "$KASM_AUDIO_OUT_PID_FILE"
+		{ echo "${KASM_PROCS['kasm_audio_out']}" > "$KASM_AUDIO_OUT_PID_FILE"; } 2>/dev/null || true
 	fi
 }
 
@@ -619,12 +619,13 @@ function custom_startup (){
 }
 
 function ensure_audio_out_on_monitor () {
+	# pactl output is parsed with LC_ALL=C because session languages translate its labels.
 	# ffmpeg's stream has no saved device, so PulseAudio moves it to each new default source
 	# (virtual_mic once a microphone connects). A pactl move saves the device for the session.
 	local pid stream id index source sink
 	read -r pid 2>/dev/null < "$KASM_AUDIO_OUT_PID_FILE" || return 0
 	[[ -n $pid ]] || return 0
-	stream=$(HOME=/var/run/pulse pactl list source-outputs 2>/dev/null | awk -v pid="$pid" '
+	stream=$(HOME=/var/run/pulse LC_ALL=C pactl list source-outputs 2>/dev/null | awk -v pid="$pid" '
 		/^Source Output #/ {id = substr($3, 2)}
 		/^\tSource: / {index_ = $2}
 		!found && $0 ~ "application.process.id = \"" pid "\"" {found = id " " index_}
@@ -633,7 +634,7 @@ function ensure_audio_out_on_monitor () {
 	[[ -n $id && -n $index ]] || return 0
 	source=$(HOME=/var/run/pulse pactl list sources short 2>/dev/null | awk -v i="$index" '$1 == i {print $2}') || return 0
 	[[ -n $source && $source != *.monitor ]] || return 0
-	sink=$(HOME=/var/run/pulse pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || return 0
+	sink=$(HOME=/var/run/pulse LC_ALL=C pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || return 0
 	[[ -n $sink ]] || return 0
 	if HOME=/var/run/pulse pactl move-source-output "$id" "${sink}.monitor" 2>/dev/null; then
 		log_limited audio_out_move "Audio out stream was recording ${source}, moved it to ${sink}.monitor"
@@ -646,7 +647,7 @@ function start_audio_out_watch (){
 		(
 			set -o pipefail
 			until HOME=/var/run/pulse pactl info > /dev/null 2>&1; do sleep 1; done
-			HOME=/var/run/pulse pactl subscribe 2>/dev/null | {
+			HOME=/var/run/pulse LC_ALL=C pactl subscribe 2>/dev/null | {
 				ensure_audio_out_on_monitor
 				while read -r event; do
 					case $event in
