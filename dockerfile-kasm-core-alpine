@@ -47,7 +47,6 @@ COPY ./src/ubuntu/install/xfce $INST_SCRIPTS/xfce/
 RUN bash $INST_SCRIPTS/xfce/install_xfce_ui.sh && rm -rf $INST_SCRIPTS/xfce/
 
 ### Install XFCE Touch Fix
-ARG GITLAB_TOKEN=""
 COPY ./src/ubuntu/install/xfce_touch_fix $INST_SCRIPTS/xfce_touch_fix/
 RUN bash $INST_SCRIPTS/xfce_touch_fix/install_xfce_touch_fix.sh && rm -rf $INST_SCRIPTS/xfce_touch_fix/
 COPY ./src/$DISTRO/xfce/.config/ $HOME/.config/

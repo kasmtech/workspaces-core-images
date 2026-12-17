@@ -1,53 +1,42 @@
 #!/usr/bin/env bash
+
 set -euo pipefail
 
-REPO_URL="gitlab.com/kasm-technologies/internal/xfce_touch_fix"
-BUILD_DIR="/tmp/xfce_touch_fix_build"
-INSTALL_DIR="${STARTUPDIR}/xfce_touch_fix"
+# Prebuilt binary published by the xfce_touch_fix repo pipeline (master branch only).
+COMMIT_ID="d926cfd5a66b9578c4ac7a92ef0618ba0759f2c5"
+BRANCH="master"
+COMMIT_ID_SHORT=$(echo "${COMMIT_ID}" | cut -c1-6)
 
-if [ -n "${GITLAB_TOKEN:-}" ]; then
-  REPO_URL="gitlab-ci-token:${GITLAB_TOKEN}@${REPO_URL}"
+INSTALL_DIR="${STARTUPDIR}/xfce_touch_fix"
+ARCH=$(arch | sed 's/aarch64/arm64/g' | sed 's/x86_64/amd64/g')
+
+if [[ "${DISTRO}" == "alpine" ]]; then
+  LIBC="musl"
+else
+  LIBC="glibc"
 fi
 
-REPO_URL="https://${REPO_URL}"
-
-echo "Install build dependencies for xfce_touch_fix"
+echo "Install runtime libraries for xfce_touch_fix"
 if [[ "${DISTRO}" == @(ubuntu|debian|kali|parrotos7) ]]; then
   apt-get update
-  apt-get install -y --no-install-recommends build-essential gcc git make libx11-dev libxi-dev libxtst-dev
-elif [[ "${DISTRO}" == @(fedora42|fedora43) ]]; then
-  dnf install -y gcc git make libX11-devel libXi-devel libXtst-devel
-elif [[ "${DISTRO}" == @(oracle8|oracle9|rhel9|rockylinux8|rockylinux9|almalinux8|almalinux9|centos) ]]; then
-  yum install -y gcc git make libX11-devel libXi-devel libXtst-devel
-elif [[ "${DISTRO}" == "opensuse" ]]; then
-  zypper install -yn gcc git make libX11-devel libXi-devel libXtst-devel
-elif [[ "${DISTRO}" == "alpine" ]]; then
-  apk add --no-cache gcc git make musl-dev libx11-dev libxi-dev libxtst-dev
-fi
-
-if [ -z "${GITLAB_TOKEN:-}" ]; then
-  echo "GITLAB_TOKEN not set, skipping xfce_touch_fix build"
-  mkdir -p "${INSTALL_DIR}"
-else
-  echo "Clone and build xfce_touch_fix"
-  GIT_TERMINAL_PROMPT=0 git clone --depth=1 "${REPO_URL}" "${BUILD_DIR}"
-
-  mkdir -p "${INSTALL_DIR}"
-  make -C "${BUILD_DIR}" -j"$(nproc)"
-  find "${BUILD_DIR}" -maxdepth 2 -type f -executable -not -path "${BUILD_DIR}/.git/*" \
-    -exec cp {} "${INSTALL_DIR}/" \;
-
-  echo "Cleanup xfce_touch_fix build artifacts"
-  rm -rf "${BUILD_DIR}"
-fi
-
-if [[ "${DISTRO}" == @(ubuntu|debian|kali|parrotos7) ]]; then
+  apt-get install -y --no-install-recommends libx11-6 libxi6 libxtst6
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 elif [[ "${DISTRO}" == @(fedora42|fedora43) ]]; then
+  dnf install -y libX11 libXi libXtst
   dnf clean all
-elif [[ "${DISTRO}" == @(oracle8|oracle9|rhel9|rockylinux8|rockylinux9|almalinux8|almalinux9|centos) ]]; then
+elif [[ "${DISTRO}" == @(oracle8|oracle9|rhel9|rockylinux8|rockylinux9|almalinux8|almalinux9) ]]; then
+  yum install -y libX11 libXi libXtst
   yum clean all
 elif [[ "${DISTRO}" == "opensuse" ]]; then
+  zypper install -yn libX11-6 libXi6 libXtst6
   zypper clean --all
+elif [[ "${DISTRO}" == "alpine" ]]; then
+  apk add --no-cache libx11 libxi libxtst
 fi
+
+echo "Download xfce_touch_fix ${BRANCH}:${COMMIT_ID} (${ARCH}, ${LIBC})"
+mkdir -p "${INSTALL_DIR}"
+wget -O- "https://kasmweb-build-artifacts.s3.amazonaws.com/xfce_touch_fix/${COMMIT_ID}/xfce_touch_fix_${ARCH}_${LIBC}_${BRANCH}.${COMMIT_ID_SHORT}.tar.gz" | tar -xvz -C "${INSTALL_DIR}/"
+chmod 755 "${INSTALL_DIR}/xfce-touch-fixer"
+echo "${BRANCH}:${COMMIT_ID}" > "${INSTALL_DIR}/xfce_touch_fix.version"
