@@ -98,7 +98,7 @@ fi
 
 mkdir -p /var/run/pulse
 
-WS_COMMIT_ID="f056f949e79a55217ec44c8fc4c79418ada0c05e"
+WS_COMMIT_ID="63e61bd60220f787eb3cc5872e20467ed36ef4b4"
 WS_BRANCH="develop"
 WS_COMMIT_ID_SHORT=$(echo "${WS_COMMIT_ID}" | cut -c1-6)
 
