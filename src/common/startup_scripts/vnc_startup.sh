@@ -52,6 +52,8 @@ export $(dbus-launch)
 
 # dict to store processes
 declare -A KASM_PROCS
+declare -A LIMITED_LOG_AT LIMITED_LOG_SKIPPED
+KASM_AUDIO_OUT_PID_FILE=/tmp/.kasm_audio_out.pid
 
 # switch passwords to local variables
 tmpval=$VNC_VIEW_ONLY_PW
@@ -317,6 +319,24 @@ function start_xfce_touch_fix (){
 	fi
 }
 
+# Logs the first event of a kind, then at most one every 5 minutes, so a crash loop
+# does not post to the API every pass; skipped events still reach the container log.
+function log_limited () {
+	local key=$1 message=$2 now
+	printf -v now '%(%s)T' -1
+	if (( now - ${LIMITED_LOG_AT[$key]:-0} >= 300 )); then
+		if (( ${LIMITED_LOG_SKIPPED[$key]:-0} > 0 )); then
+			message="${message} (${LIMITED_LOG_SKIPPED[$key]} more since the last report)"
+		fi
+		log "$message" "WARNING"
+		LIMITED_LOG_AT[$key]=$now
+		LIMITED_LOG_SKIPPED[$key]=0
+	else
+		LIMITED_LOG_SKIPPED[$key]=$(( ${LIMITED_LOG_SKIPPED[$key]:-0} + 1 ))
+		echo "$message"
+	fi
+}
+
 function start_audio_out_websocket (){
 	if [[ ${KASM_SVC_AUDIO:-1} == 1 ]]; then
 		log 'Starting audio websocket server'
@@ -331,9 +351,17 @@ function start_audio_out_websocket (){
 	fi
 }
 
+# Naming the monitor keeps a new stream off a microphone that is the default source. Without a sink name,
+# auto_null.monitor is used: if it is missing ffmpeg fails and is restarted, but never records a microphone.
+function audio_out_source (){
+	local sink
+	sink=$(HOME=/var/run/pulse LC_ALL=C pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || true
+	echo "${sink:-auto_null}.monitor"
+}
+
 function start_audio_out (){
 	if [[ ${KASM_SVC_AUDIO:-1} == 1 ]]; then
-		log 'Starting audio server'
+		[[ ${1:-} == restart ]] || log 'Starting audio server'
 
         if [ "${START_PULSEAUDIO:-0}" == "1" ] ;
         then
@@ -343,21 +371,35 @@ function start_audio_out (){
 
 		if [[ $DEBUG == true ]]; then
 			echo 'Starting audio service in debug mode'
-			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio &
+			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -v verbose -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i "$(audio_out_source)" -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio &
 			KASM_PROCS['kasm_audio_out']=$!
 		else
 			echo 'Starting audio service'
-			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -v verbose -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i default -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio > /dev/null 2>&1 &
+			HOME=/var/run/pulse no_proxy=127.0.0.1 ffmpeg -nostats -loglevel error -f pulse -fragment_size ${PULSEAUDIO_FRAGMENT_SIZE:-2000} -ar 44100 -i "$(audio_out_source)" -f mpegts -correct_ts_overflow 0 -codec:a mp2 -b:a 128k -ac 1 -muxdelay 0.001 http://127.0.0.1:8081/kasmaudio < /dev/null &
 			KASM_PROCS['kasm_audio_out']=$!
 			echo -e "\n------------------ Started Audio Out  ----------------------------"
 			echo "Kasm Audio Out PID: ${KASM_PROCS['kasm_audio_out']}";
 		fi
+		{ echo "${KASM_PROCS['kasm_audio_out']}" > "$KASM_AUDIO_OUT_PID_FILE"; } 2>/dev/null || true
 	fi
+}
+
+# A killed wrapper can leave its children holding the port and the virtual_mic pipe, so a new server would fail to bind.
+# openSUSE runs the server as kasm_audio_input_server.bin behind a wrapper of the original name.
+function stop_audio_in_leftovers (){
+	local pattern='^[^ ]*/kasm_audio_input_server(\.bin)? --ssl' signal i
+	for signal in TERM KILL; do
+		pkill -"$signal" -f "$pattern" 2>/dev/null || true
+		for i in {1..10}; do
+			pgrep -f "$pattern" > /dev/null || return 0
+			sleep 0.5
+		done
+	done
 }
 
 function start_audio_in (){
 	if [[ ${KASM_SVC_AUDIO_INPUT:-1} == 1 ]]; then
-		log 'Starting audio input server'
+		[[ ${1:-} == restart ]] || log 'Starting audio input server'
 		$STARTUPDIR/audio_input/kasm_audio_input_server --ssl --auth-token "kasm_user:$VNC_PW" --cert ${HOME}/.vnc/self.pem --certkey ${HOME}/.vnc/self.pem &
 
 		KASM_PROCS['kasm_audio_in']=$!
@@ -576,6 +618,48 @@ function custom_startup (){
 	fi
 }
 
+function ensure_audio_out_on_monitor () {
+	# pactl output is parsed with LC_ALL=C because session languages translate its labels.
+	# ffmpeg's stream has no saved device, so PulseAudio moves it to each new default source
+	# (virtual_mic once a microphone connects). A pactl move saves the device for the session.
+	local pid stream id index source sink
+	read -r pid 2>/dev/null < "$KASM_AUDIO_OUT_PID_FILE" || return 0
+	[[ -n $pid ]] || return 0
+	stream=$(HOME=/var/run/pulse LC_ALL=C pactl list source-outputs 2>/dev/null | awk -v pid="$pid" '
+		/^Source Output #/ {id = substr($3, 2)}
+		/^\tSource: / {index_ = $2}
+		!found && $0 ~ "application.process.id = \"" pid "\"" {found = id " " index_}
+		END {if (found) print found}') || return 0
+	read -r id index <<< "$stream"
+	[[ -n $id && -n $index ]] || return 0
+	source=$(HOME=/var/run/pulse pactl list sources short 2>/dev/null | awk -v i="$index" '$1 == i {print $2}') || return 0
+	[[ -n $source && $source != *.monitor ]] || return 0
+	sink=$(HOME=/var/run/pulse LC_ALL=C pactl info 2>/dev/null | sed -n 's/^Default Sink: //p') || return 0
+	[[ -n $sink ]] || return 0
+	if HOME=/var/run/pulse pactl move-source-output "$id" "${sink}.monitor" 2>/dev/null; then
+		log_limited audio_out_move "Audio out stream was recording ${source}, moved it to ${sink}.monitor"
+	fi
+}
+
+# Runs the check on PulseAudio events: polling it each loop pass would start several processes per pass.
+function start_audio_out_watch (){
+	if [[ ${KASM_SVC_AUDIO:-1} == 1 && ${KASM_SVC_AUDIO_INPUT:-1} == 1 ]]; then
+		(
+			set -o pipefail
+			until HOME=/var/run/pulse pactl info > /dev/null 2>&1; do sleep 1; done
+			HOME=/var/run/pulse LC_ALL=C pactl subscribe 2>/dev/null | {
+				ensure_audio_out_on_monitor
+				while read -r event; do
+					case $event in
+						*" on source-output "*|*" on source "*|*" on server"*) ensure_audio_out_on_monitor ;;
+					esac
+				done
+			}
+		) &
+		KASM_PROCS['kasm_audio_out_watch']=$!
+	fi
+}
+
 function ensure_recorder_running () {
     if [[ ${KASM_SVC_RECORDER:-0} != 1 ]]; then
         return
@@ -744,6 +828,7 @@ start_xfce_touch_fix
 start_audio_out_websocket
 start_audio_out
 start_audio_in
+start_audio_out_watch
 start_upload
 start_gamepad
 profile_size_check &
@@ -808,13 +893,20 @@ do
 					start_audio_out_websocket
 					;;
 				kasm_audio_out)
-					echo "Restarting Audio Out Service"
-					start_audio_out
+					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
+					log_limited kasm_audio_out "Audio out stream exited with code ${exit_code}, restarting"
+					start_audio_out restart
 					;;
-			 	kasm_audio_in)
-					echo "Audio In Service Failed"
-					# TODO: Needs work in python project to support auto restart
-					# start_audio_in
+				kasm_audio_out_watch)
+					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
+					log_limited kasm_audio_out_watch "Audio out watcher exited with code ${exit_code}, restarting"
+					start_audio_out_watch
+					;;
+				kasm_audio_in)
+					exit_code=0; wait "${KASM_PROCS[$process]}" || exit_code=$?
+					log_limited kasm_audio_in "Audio input server exited with code ${exit_code}, restarting"
+					stop_audio_in_leftovers
+					start_audio_in restart
 					;;
 				upload_server)
 					echo "Restarting Upload Service"
